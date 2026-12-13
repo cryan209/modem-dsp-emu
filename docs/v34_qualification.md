@@ -193,6 +193,28 @@ and timestamp wrap are supported. Records are never sorted to hide reordering
 or wall-clock regressions. Host wall-clock adjustment can invalidate a timing
 measurement; it is not silently interpreted as successful clock qualification.
 
+### Refill scheduling and DSP fast path (2026-12-13)
+
+The producer now reads the wire deadline before checking queue depth. A
+fake-clock regression forces a send just after the depth check: the old order
+slept 20 ms with an empty queue; the new order returns immediately. The ADSP
+instruction loop also skips the peripheral helper when neither hardware model
+is active and no TSCALE write needs retiring. No buffer or budget changed.
+
+On an Apple M4, four alternating baseline/candidate pairs using
+`benchmark_sport_rx.batch(False, stimulus(16000), 9600, False)` had matching
+output and snapshot digests. Median thread CPU per 160 bearer samples was
+4.99 vs 4.55 ms. This is offline Analog replay, not trained duplex CPU.
+
+The strict three-call 16 KiB command above passed locally after both changes.
+Each direction verified 16,384 bytes per call, with no retries, TX underruns,
+RX drops or substitutions. Caller/answerer maximum source gaps in ms:
+27.897/24.876, 23.572/24.927, 22.273/24.947. All six clocks were within 16 ppm
+of 8 kHz. Two earlier 16 KiB calls failed timing despite exact payloads; host
+load varied, so this is not a controlled live speedup or proof under load.
+
+### Reporting
+
 Analysis runs **after endpoints exit and captures close**. Console protocol
 passes are provisional. In result schema **2**, `protocol_passed` records that
 stage; `passed` stays false and `source_timing_pending` true until capture

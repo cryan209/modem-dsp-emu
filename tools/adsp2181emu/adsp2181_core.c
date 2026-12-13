@@ -1945,7 +1945,11 @@ static void execute(adsp2100_state *adsp)
 				cntr_stack_pop(adsp);
 			adsp->loop_cntr_pending = 0;
 		}
-		clock_peripherals(adsp, timer_enabled);
+		/* Sample-driven modems clock neither peripheral here. Keep the
+		 * common path in the interpreter, but still retire TSCALE writes
+		 * on their instruction even when the hardware timer is off. */
+		if (adsp->timer_model || adsp->sport_model || adsp->tscale_written)
+			clock_peripherals(adsp, timer_enabled);
 		adsp->icount--;
 		adsp->cycles++;
 	} while (adsp->icount > 0);

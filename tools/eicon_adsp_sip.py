@@ -3077,9 +3077,12 @@ class EiconSipEndpoint:
                 # make RX become ready; keep the retry bounded and let readable
                 # RTP interrupt select immediately instead of busy-polling.
                 return min(0.25, call.rx_retry_at - now)
+            # Read the deadline before queue depth. The wire thread pops
+            # before advancing next_send; pairing a pre-pop full queue with
+            # the post-pop deadline would sleep through a refill opportunity.
+            due = call.next_send or (now + self.rtp_packet_seconds)
             if self.wants_quantum(call, now):
                 return 0.0
-            due = call.next_send or (now + self.rtp_packet_seconds)
         else:
             due = call.next_tick
         if call.rx_retry_at > now:

@@ -266,6 +266,21 @@ class WireClockTests(unittest.TestCase):
         self.assertGreater(wake, 0.0)
         self.assertLessEqual(wake, TICK_SECONDS)
 
+    def test_wire_send_between_queue_check_and_select_cannot_cost_a_packet(self):
+        state = self.endpoint(target=1)
+        state.call = call(next_send=100.0)
+        state.call.tx_queue.append(b'q')
+
+        def check_then_send(current, now):
+            ready = EiconSipEndpoint.wants_quantum(state, current, now)
+            state.service_transmit(current, now)  # wire thread gets the GIL
+            return ready
+
+        state.wants_quantum = check_then_send
+        self.assertEqual(EiconSipEndpoint.next_wakeup(state, 100.0), 0.0)
+        self.assertEqual(state.sent, [b'q'])
+        self.assertAlmostEqual(state.call.next_send, 100.020)
+
     def test_room_in_the_cushion_is_work_to_do_now(self):
         state = self.endpoint()
         state.call = call()
