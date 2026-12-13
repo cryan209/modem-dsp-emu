@@ -51,9 +51,13 @@ class Stream:
         self.packets += 1
 
     def verdict(self, expected_packets, max_clock_ppm, max_gap_ms):
-        duration = (self.last_wall - self.first_wall) / 1e9
-        rate = self.timestamp_span / duration if duration > 0 else None
-        ppm = (rate / 8000 - 1) * 1e6 if rate is not None else None
+        elapsed_ns = self.last_wall - self.first_wall
+        duration = elapsed_ns / 1e9
+        rate = self.timestamp_span * 1_000_000_000 / elapsed_ns if elapsed_ns > 0 else None
+        # Each 8 kHz tick represents exactly 125,000 ns. Subtract in integers
+        # so roundoff cannot reject a stream exactly on the ppm limit.
+        error_ns = self.timestamp_span * 125_000 - elapsed_ns
+        ppm = error_ns * 1_000_000 / elapsed_ns if elapsed_ns > 0 else None
         checks = dict(complete_capture=type(expected_packets) is int and self.packets == expected_packets,
                       measurable_span=self.packets >= 2 and duration > 0,
                       payload_size=self.payload_sizes == {160},

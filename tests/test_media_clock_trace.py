@@ -244,6 +244,63 @@ def test_sender_does_not_lose_publication_or_send_ahead_of_deadline(publication)
     assert abs(sent[0] - 100.02) < 1e-9
 
 
+def test_slow_send_accounts_for_overdue_empty_queue_before_sleeping():
+    wall = [100.0]
+    c = new_call()
+    c.tx_queue.append(b'fresh')
+    ep = object.__new__(EiconSipEndpoint)
+    ep.tx_target_quanta = 1
+    ep.rtp_packet_seconds = .020
+    ep.repeat_tx_underrun = False
+    c.tx_stop = threading.Event()
+
+    def send(call):
+        call.tx_queue.popleft()
+        wall[0] += .045  # crosses both the next deadline and its grace period
+
+    waits = []
+    def wait(delay):
+        waits.append((c.tx_underruns, delay))
+        c.tx_stop.set()
+
+    ep.transmit_one = send
+    c.tx_wake = SimpleNamespace(clear=lambda: None, wait=wait)
+    with patch('time.monotonic', side_effect=lambda: wall[0]):
+        ep._transmit_loop(c)
+    assert waits == [(1, pytest.approx(.020))]
+    assert c.next_send == wall[0]
+
+
+def test_capture_timestamps_send_completion_before_address_lookup(tmp_path, monkeypatch):
+    from eicon_adsp_sip import RtpCapture
+    from rtp_qualification import read_capture
+
+    wall = [1_700_000_000_000_000_000]
+    def sendto(packet, peer):
+        wall[0] += 1_234_567
+
+    def lookup(*args):
+        wall[0] += 50_000_000
+        return '127.0.0.1'
+
+    monkeypatch.setattr(time, 'time_ns', lambda: wall[0])
+    monkeypatch.setattr('eicon_adsp_sip.local_address_for', lookup)
+    ep = object.__new__(EiconSipEndpoint)
+    ep.rtp = SimpleNamespace(sendto=sendto)
+    ep.bind = ep.advertised = '127.0.0.1'
+    ep.rtp_port = 24012
+    ep.payload_type = 0
+    c = new_call()
+    c.tx_queue.append(bytes(160))
+    ep.capture = RtpCapture(tmp_path / 'source', 'pcmu')
+    try:
+        ep.transmit_one(c)
+    finally:
+        ep.capture.close()
+    stream, = read_capture(tmp_path / 'source.rtp.pcap')
+    assert stream.first_wall == 1_700_000_000_001_234_000  # microsecond PCAP
+
+
 def test_producer_notifies_only_when_a_whole_rtp_packet_is_ready():
     ep = object.__new__(EiconSipEndpoint)
     ep.law = 'pcmu'

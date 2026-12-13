@@ -180,6 +180,10 @@ Each call must provide:
   budget also rejects isolated stalls/bursts hidden by a correct average.
 
 Source timing uses **each emitter's own PCAP**, not peer receive timestamps.
+TX timestamps are sampled immediately after `sendto` returns, before address
+lookup or waiting for the capture lock, and truncated to PCAP microseconds.
+This measures host send completion, not physical wire departure. Older captures
+included capture preparation and lock delays; reanalysis cannot remove them.
 The caller's incoming SSRC identifies the matching answerer TX stream in the
 persistent capture. Every answerer TX stream must be accounted for exactly
 once. Truncated/malformed records, unknown/ambiguous streams, absent final send

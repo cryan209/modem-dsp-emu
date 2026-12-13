@@ -62,6 +62,21 @@ def test_capture_formats_and_sequence_timestamp_wraps(tmp_path, endian, nanos):
     assert result['sequence_gaps'] == result['timestamp_jumps'] == 0
 
 
+@pytest.mark.parametrize('count,span_ns,ppm', [
+    (8, 140_000_000, 0), (1000, 20_000_000_000, -1000), (1002, 20_000_000_000, 1000),
+])
+def test_exact_clock_budget_boundaries(tmp_path, count, span_ns, ppm):
+    rows = frames(CALLER, 10, count=count)
+    for i, row in enumerate(rows):
+        row['wall'] = BASE + i * span_ns // (count - 1)
+    stream, = capture(tmp_path, rows, nanos=True)
+    result = stream.verdict(count, abs(ppm), None)
+    assert result['passed'] and result['clock_ppm'] == ppm
+    rows[-1]['wall'] += 1 if ppm <= 0 else -1
+    stream, = capture(tmp_path, rows, nanos=True)
+    assert not stream.verdict(count, abs(ppm), None)['checks']['clock_budget']
+
+
 def test_timing_comes_from_source_not_receiver_arrival_clock(tmp_path):
     bad_source = frames(ANSWERER, 20, period=21_000_000)
     result = pair(tmp_path, answer_rows=bad_source)

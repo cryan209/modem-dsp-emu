@@ -1220,16 +1220,18 @@ class RtpCapture:
         return -sample if value & 0x80 else sample
 
     def write(self, rtp: bytes, payload: bytes, source: tuple[str, int],
-              destination: tuple[str, int], outbound: bool) -> None:
+              destination: tuple[str, int], outbound: bool, *, wall_ns: int | None = None) -> None:
+        if wall_ns is None:
+            wall_ns = time.time_ns()
         # The transmit direction is written by the wire-clock thread and the
         # receive direction by the main loop, into the same pcap and the same
         # ip_id counter. Interleaved records would be a capture that is not
         # what went on the wire, which is the one thing this file has to be.
         with self.lock:
-            self._write(rtp, payload, source, destination, outbound)
+            self._write(rtp, payload, source, destination, outbound, wall_ns)
 
     def _write(self, rtp: bytes, payload: bytes, source: tuple[str, int],
-               destination: tuple[str, int], outbound: bool) -> None:
+               destination: tuple[str, int], outbound: bool, wall_ns: int) -> None:
         udp_len = 8 + len(rtp)
         ip_len = 20 + udp_len
         ip = struct.pack('!BBHHHBBH4s4s', 0x45, 0, ip_len, self.ip_id,
@@ -1240,9 +1242,7 @@ class RtpCapture:
         ip = ip[:10] + struct.pack('!H', checksum) + ip[12:]
         udp = struct.pack('!HHHH', source[1], destination[1], udp_len, 0)
         packet = ip + udp + rtp
-        now = time.time()
-        sec = int(now)
-        usec = int((now - sec) * 1_000_000)
+        sec, usec = divmod(wall_ns // 1000, 1_000_000)
         record = struct.pack('<IIII', sec, usec, len(packet), len(packet)) + packet
         self.pcap.write(record)
         alaw = self.alaw if outbound else self.rx_alaw
@@ -3214,9 +3214,9 @@ class EiconSipEndpoint:
                 call.tx_wake.clear()
                 if call.tx_stop.is_set():
                     return
-                now = time.monotonic()
-                if not call.next_send or now >= call.next_send:
-                    self.service_transmit(call, now)
+                checked_at = time.monotonic()
+                if not call.next_send or checked_at >= call.next_send:
+                    self.service_transmit(call, checked_at)
                 now = time.monotonic()
                 if not call.next_send:
                     wait = self.rtp_packet_seconds  # still prefilling
@@ -3228,9 +3228,13 @@ class EiconSipEndpoint:
                     # No work: sleep until publication, stop, or the next
                     # underrun-accounting boundary. Never spin on past time,
                     # and never sleep through fresh audio arriving late.
-                    wait = max(0.0, call.next_send + self.rtp_packet_seconds - now)
-                    if not wait:
-                        wait = self.rtp_packet_seconds
+                    boundary = call.next_send + self.rtp_packet_seconds
+                    if checked_at < boundary <= now:
+                        # A slow send crossed the empty-queue grace period.
+                        # Account for it before fresh audio can hide the miss.
+                        continue
+                    # Already serviced an overdue repeat: avoid a busy loop.
+                    wait = boundary - now if boundary > now else self.rtp_packet_seconds
                 call.tx_wake.wait(wait)
             except Exception as exc:              # pragma: no cover
                 # A dead wire clock is silent, and silence here looks exactly
@@ -3335,10 +3339,12 @@ class EiconSipEndpoint:
         packet = header + payload
         self.rtp.sendto(packet, call.rtp_peer)
         if self.capture:
+            # Timestamp send completion, not address lookup or capture-lock delay.
+            sent_ns = time.time_ns()
             source_ip = local_address_for(call.sip_peer, self.bind,
                                           self.advertised)
             self.capture.write(packet, payload, (source_ip, self.rtp_port),
-                               call.rtp_peer, True)
+                               call.rtp_peer, True, wall_ns=sent_ns)
         call.tx_seq = (call.tx_seq + 1) & 0xFFFF
         call.tx_timestamp = (call.tx_timestamp
                              + len(payload)) & 0xFFFFFFFF
